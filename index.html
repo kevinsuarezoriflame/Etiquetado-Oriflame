@@ -1714,6 +1714,13 @@
             <div class="filterGrid" style="grid-template-columns:minmax(180px,260px) 1fr">
               <div class="field"><label>Tipo</label><select id="expiryTypeFilter"><option value="todos">Todos</option><option value="fecha">📅 Caduca</option><option value="no_caduca">♾️ No caduca</option></select></div>
             </div>
+            <section class="subCard" style="margin:0 0 14px;border-color:#efc4c1">
+              <div class="sectionTitle" style="margin-bottom:6px"><h3 style="margin:0;color:#9d2626">⚠️ Alertas de caducidad · 90 días o menos</h3></div>
+              <div id="expiryRiskSummary" class="message warn" role="status" aria-live="polite">Sin cargar</div>
+              <p class="small">Según los filtros de fecha de registro, proceso y operario. Las unidades corresponden a registros operativos, no a stock actual.</p>
+              <div class="tableWrap"><table><thead><tr><th>Fecha</th><th>Operario</th><th>Proceso</th><th>Código</th><th>Descripción</th><th>Unidades</th><th>Caducidad</th><th>Alerta</th></tr></thead><tbody id="expiryRiskBody"><tr><td colspan="8">Sin cargar</td></tr></tbody></table></div>
+            </section>
+            <h3 style="font-size:15px;margin:12px 0 8px">Todos los registros de caducidad</h3>
             <div class="tableWrap"><table><thead><tr><th>Fecha</th><th>Operario</th><th>Proceso</th><th>Código</th><th>Descripción</th><th>Categoría</th><th>Unidades</th><th>Caducidad</th></tr></thead><tbody id="expiryBody"><tr><td colspan="8">Sin cargar</td></tr></tbody></table></div>
           </div>
 
@@ -3308,8 +3315,8 @@
                       <label>Año</label>
                       <select id="expiryYear">
                         <option value="">Año</option>
-                        ${Array.from({length:12},(_,i)=>{
-                          const y=new Date().getFullYear()+i;
+                        ${Array.from({length:17},(_,i)=>{
+                          const y=new Date().getFullYear()-5+i;
                           return `<option value="${y}" ${String(s.expiryYear)===String(y)?'selected':''}>${y}</option>`;
                         }).join('')}
                       </select>
@@ -3318,6 +3325,7 @@
                 `}
               </div>
 
+              <div id="operatorExpiryWarning" class="message err hidden" role="alert" aria-live="polite"></div>
               <div class="finishSection finishComment">
                 <div class="finishSectionTitle">4️⃣ 💬 Comentario</div>
                 <textarea id="finishComment" maxlength="300" placeholder="Ej. Producto abierto">${s.comment||''}</textarea>
@@ -3395,8 +3403,9 @@
       renderWorkspace();
     });
 
-    $("expiryMonth")?.addEventListener('change',e=>{s.expiryMonth=e.target.value});
-    $("expiryYear")?.addEventListener('change',e=>{s.expiryYear=e.target.value});
+    $("expiryMonth")?.addEventListener('change',e=>{s.expiryMonth=e.target.value;updateOperatorExpiryWarning(s)});
+    $("expiryYear")?.addEventListener('change',e=>{s.expiryYear=e.target.value;updateOperatorExpiryWarning(s)});
+    updateOperatorExpiryWarning(s);
 
     $("noveltyOver")?.addEventListener('click',()=>{
       preserveFinishInputs();
@@ -4313,6 +4322,7 @@
     const view=currentSupervisorView();
 
     if(view==='dashboard') renderDashboardSummary(rows);
+    if(view==='caducidad'&&$('expiryFrom').value===today&&$('expiryTo').value===today)loadExpiryReport(rows);
 
     if(view==='graficos' && (($('chartsDate').value||today)===today)){
       loadCategoryTargets(false).then(()=>renderChartsFromRows(rows,$('chartsProcess').value,false)).catch(err=>console.warn('Charts realtime:',err));
@@ -4333,6 +4343,7 @@
     const view=currentSupervisorView();
     const needsRealtime =
       view==='dashboard' ||
+      (view==='caducidad' && $('expiryFrom').value===today && $('expiryTo').value===today) ||
       (view==='graficos' && (($('chartsDate').value||today)===today)) ||
       (view==='productividad' && (($('prodDate').value||today)===today));
 
@@ -5897,6 +5908,23 @@
   function bindRecordActionButtons(){document.querySelectorAll('.editRecordBtn').forEach(btn=>btn.onclick=()=>openRecordEditor(btn.dataset.id));document.querySelectorAll('.deleteRecordBtn').forEach(btn=>btn.onclick=()=>deleteSupervisorRecord(btn.dataset.id));document.querySelectorAll('.historyRecordBtn').forEach(btn=>btn.onclick=()=>openHistory('registro',btn.dataset.id))}
 
   function noveltyLabel(x){const type=x.novedad_tipo||'none';if(type==='sobrante')return `➕ Sobrante${x.novedad_cantidad?` (${x.novedad_cantidad})`:''}`;if(type==='faltante')return `➖ Faltante${x.novedad_cantidad?` (${x.novedad_cantidad})`:''}`;if(type==='danado')return `💥 Dañado${x.novedad_cantidad?` (${x.novedad_cantidad})`:''}`;return '✅ Sin novedad'}
+  // Caducidad mensual: último día del mes, comparación por días calendario de Ecuador.
+  function expiryDays(month,year){
+    const m=Number(month),y=Number(year);
+    if(!Number.isInteger(m)||m<1||m>12||!Number.isInteger(y)||y<1900||y>9999)return null;
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Guayaquil',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+    const v=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+    return Math.round((Date.UTC(y,m,0)-Date.UTC(Number(v.year),Number(v.month)-1,Number(v.day)))/86400000);
+  }
+  function expiryRisk(x){return x.caducidad_tipo==='no_caduca'?null:expiryDays(x.caducidad_mes,x.caducidad_anio)}
+  function expiryRiskText(d){return d<0?`Caducado hace ${-d} días`:d===0?'Caduca hoy':`Vence en ${d} días`}
+  function updateOperatorExpiryWarning(s){
+    const el=$('operatorExpiryWarning');if(!el)return;
+    const d=s.expiryMode==='none'?null:expiryDays(s.expiryMonth,s.expiryYear);
+    const show=d!==null&&d<=90;
+    el.classList.toggle('hidden',!show);
+    el.textContent=show?`⚠️ ${d<0?'Producto caducado':'Producto próximo a caducar'} · ${expiryRiskText(d)}. Notifica a tu administrador. Puedes continuar con el registro.`:'';
+  }
   function expiryLabel(x){if(x.caducidad_tipo==='no_caduca')return '♾️ No caduca';if(!x.caducidad_mes||!x.caducidad_anio)return '—';return `${x.caducidad_mes}/${x.caducidad_anio}`}
 
   function recordTimeAlert(x){
@@ -5931,14 +5959,22 @@
 
   // ---------- CADUCIDAD ----------
   let expiryReportRows=[];
-  async function loadExpiryReport(){
+  function expiryEscape(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+  function renderExpiryRisks(all){
+    const risks=all.map(x=>({x,d:expiryRisk(x)})).filter(r=>r.d!==null&&r.d<=90).sort((a,b)=>a.d-b.d);
+    const expired=risks.filter(r=>r.d<0).length;
+    const summary=$('expiryRiskSummary');summary.className='message '+(risks.length?'err':'ok');
+    summary.textContent=risks.length?`⚠️ ${risks.length} registros con alerta · ${expired} caducados · ${risks.length-expired} próximos a caducar · ${fmtInt(risks.reduce((n,r)=>n+Number(r.x.unidades||0),0))} unidades registradas`:'✅ Sin alertas de caducidad para los filtros seleccionados.';
+    $('expiryRiskBody').innerHTML=risks.length?risks.map(({x,d})=>`<tr class="recordCritical"><td>${expiryEscape(x.fecha_local)}</td><td>${expiryEscape(x.operario)}</td><td>${expiryEscape(processName(x.proceso))}</td><td>${expiryEscape(x.codigo)}</td><td>${expiryEscape(shortDescription(x.descripcion))}</td><td>${fmtInt(x.unidades)}</td><td>${expiryEscape(expiryLabel(x))}</td><td><span class="recordAlertBadge ${d<=0?'critical':'review'}">${expiryRiskText(d)}</span></td></tr>`).join(''):'<tr><td colspan="8">Sin novedades.</td></tr>';
+  }
+  async function loadExpiryReport(liveRows){
     const today=localISO().slice(0,10);
     const from=$("expiryFrom").value||today,to=$("expiryTo").value||today;
     $("expiryFrom").value=from;$("expiryTo").value=to;
     if(from>to)return toast('⚠️ El rango de fechas no es válido');
     const proc=$("expiryProcess").value,op=$("expiryOperator").value,type=$("expiryTypeFilter").value;
     try{
-      const all=await getRecordsByRange(from,to);
+      const all=Array.isArray(liveRows)?liveRows:await getRecordsByRange(from,to);
       const ops=[...new Set(all.map(x=>x.operario).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));
       const opSel=$("expiryOperator"),current=opSel.value;
       opSel.innerHTML='<option value="">Todos</option>'+ops.map(v=>`<option>${v}</option>`).join('');
@@ -5948,12 +5984,13 @@
         return (proc==='todos'||p===proc)&&(!op||x.operario===op)&&(type==='todos'||t===type);
       }).sort((a,b)=>String(a.caducidad_anio||9999).localeCompare(String(b.caducidad_anio||9999))||String(a.caducidad_mes||'99').localeCompare(String(b.caducidad_mes||'99')));
       expiryReportRows=rows;
-      $("expiryBody").innerHTML=rows.length?rows.map(x=>`<tr><td>${x.fecha_local||'—'}</td><td>${x.operario||'—'}</td><td>${processName(x.proceso)}</td><td>${x.codigo||'—'}</td><td title="${x.descripcion||''}">${shortDescription(x.descripcion)}</td><td>${recordCategory(x)}</td><td>${fmtInt(x.unidades)}</td><td><b>${expiryLabel(x)}</b></td></tr>`).join(''):'<tr><td colspan="8">Sin registros para los filtros seleccionados.</td></tr>';
-    }catch(e){$("expiryBody").innerHTML=`<tr><td colspan="8">${e.message}</td></tr>`}
+      renderExpiryRisks(all.filter(x=>(proc==='todos'||(x.proceso||'etiquetado')===proc)&&(!op||x.operario===op)));
+      $("expiryBody").innerHTML=rows.length?rows.map(x=>`<tr><td>${x.fecha_local||'—'}</td><td>${x.operario||'—'}</td><td>${processName(x.proceso)}</td><td>${x.codigo||'—'}</td><td title="${x.descripcion||''}">${shortDescription(x.descripcion)}</td><td>${recordCategory(x)}</td><td>${fmtInt(x.unidades)}</td><td><b style="${expiryRisk(x)!==null&&expiryRisk(x)<=90?'color:#b42318':''}">${expiryLabel(x)}</b></td></tr>`).join(''):'<tr><td colspan="8">Sin registros para los filtros seleccionados.</td></tr>';
+    }catch(e){$("expiryBody").innerHTML=`<tr><td colspan="8">${expiryEscape(e.message)}</td></tr>`;$('expiryRiskSummary').textContent='No se pudieron cargar las alertas.';$('expiryRiskBody').innerHTML='<tr><td colspan="8">Error de carga</td></tr>';expiryReportRows=[]}
   }
   $("expiryFrom").value=localISO().slice(0,10);$("expiryTo").value=localISO().slice(0,10);
   $("loadExpiryReport").onclick=loadExpiryReport;
-  ["expiryFrom","expiryTo","expiryProcess","expiryOperator","expiryTypeFilter"].forEach(id=>$(id)?.addEventListener('change',loadExpiryReport));
+  ["expiryFrom","expiryTo","expiryProcess","expiryOperator","expiryTypeFilter"].forEach(id=>$(id)?.addEventListener('change',()=>{loadExpiryReport();syncRealtimeDailyRecords()}));
 
   $("copyExpiryReport").onclick=async()=>{
     if(!expiryReportRows.length)return toast('⚠️ No hay datos para copiar');
